@@ -76,7 +76,8 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}.prod-name{font
 
 <div class="wrap">
   <section class="card" id="prodCard">
-    <div class="card-h"><h2>Producción / Venta</h2><div class="spacer"></div><button class="btn" id="costBtn">Editar costos</button><button class="btn" id="addProdBtn">+ Producto</button></div>
+    <div class="card-h"><h2>Producción / Venta</h2><div class="spacer"></div><button class="btn" id="costBtn">Editar costos</button><button class="btn" id="bodegaBtn">Bodega</button><button class="btn" id="addProdBtn">+ Producto</button></div>
+    <div class="note" id="bodegaNote" style="display:none;border-top:0;border-bottom:1px solid var(--line)"></div>
     <div class="summary">
       <div class="kpi"><small>Disponible para vender</small><b id="kDispUnits">0</b></div>
       <div class="kpi"><small>Valor disponible</small><b id="kDispValue">₲ 0</b></div>
@@ -177,6 +178,14 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}.prod-name{font
     <div class="modal-h"><h2>Productos</h2><div class="spacer"></div><button class="btn" id="prodClose">Cerrar</button></div>
     <div class="cost-help">Desactivar quita el producto de la carga diaria sin borrar su historial. Solo se permite eliminar definitivamente un producto que nunca tuvo movimientos.</div>
     <div id="prodManageList"></div>
+  </div>
+</div>
+<div class="modal" id="bodegaModal">
+  <div class="modal-box" style="width:min(700px,100%)">
+    <div class="modal-h"><h2>Ingresos de bodega</h2><div class="spacer"></div><button class="btn" id="bodegaClose">Cerrar</button></div>
+    <div class="cost-help" id="bodegaHelp"></div>
+    <div id="bodegaList"></div>
+    <div class="section"><button class="btn primary" id="bodegaSave" style="width:100%">Guardar y cargar</button></div>
   </div>
 </div>
 <div class="modal" id="dashModal">
@@ -437,6 +446,7 @@ function render(){datePick.value=fecha;dateTxt.textContent=new Date(fecha+'T12:0
  });
  renderCash();
  if(caja.fecha!==fecha)loadCaja();else paintCaja();
+ if(bodega.fecha!==fecha)loadBodega();else paintBodega();
 }
 // Ventas cobradas en la Caja de asaditos (caja-asaditos.html), solo lectura: se comparan con lo contado.
 const CAJA_MET={ef:'Efectivo',pos:'POS',tr:'Transferencias',py:'Pedidos Ya',mo:'Monchis',ch:'Chompi',mi:'Mirna',ju:'Julio'};
@@ -455,6 +465,73 @@ function paintCaja(){
  refreshCashDerived();
  cajaResumen.innerHTML=caja.n?'<b>Caja de asaditos:</b> '+caja.n+' ticket(s) · '+money(tot)+'<br>'+Object.entries(caja.porMet).map(([k,v])=>(CAJA_MET[k]||k)+' '+money(v)).join(' · ')+'<br><button class="btn" id="verTickets" style="margin-top:6px">Ver tickets</button>':'';
 }
+// Ingresos de bodega: ventas al cliente "asaditos" del cierre de caja de bodega con la misma fecha.
+// Se suman a Producción de los productos vinculados (p.bid). it.bod guarda lo ya cargado para no duplicar.
+let bodega={fecha:null,items:[],abierta:false,pend:[]};const bodegaSeen=new Set();
+async function loadBodega(){
+ if(!sessionToken||!cloudLoaded){paintBodega();return}
+ const f=fecha;
+ try{const out=await apiCall('bodega',{fecha:f});if(fecha!==f)return;bodega={fecha:f,items:out.items||[],abierta:!!out.abierta,pend:[]};applyBodega()}catch(e){console.warn(e)}
+}
+function applyBodega(){
+ const f=bodega.fecha;if(!f)return;const d=day(f);
+ const ign=db.bodegaIgnore||[];bodega.pend=bodega.items.filter(b=>!db.products.some(p=>p.bid===b.bid)&&!ign.includes(b.bid));
+ let changed=false;
+ if(!d.closed){
+  db.products.filter(p=>p.bid).forEach(p=>{
+   const b=bodega.items.find(x=>x.bid===p.bid),cant=b?b.cant:0,it=d.items[p.id];
+   const prev=it?it.bod:undefined;
+   if((prev??0)===cant&&(prev!=null||!cant))return;
+   const x=item(p.id,f);
+   if(prev==null&&(+x.prod||0)===cant){x.bod=cant;changed=true;return} // ya estaba cargado a mano
+   x.prod=Math.max(0,(+x.prod||0)+cant-(prev||0));x.bod=cant;changed=true;
+  });
+ }
+ if(changed){save();render()}else paintBodega();
+ const nuevos=bodega.pend.filter(b=>!bodegaSeen.has(f+b.bid));
+ if(nuevos.length&&!d.closed&&!bodegaModal.classList.contains('on')&&fecha===f){nuevos.forEach(b=>bodegaSeen.add(f+b.bid));openBodega()} // avisa una vez por producto
+}
+function paintBodega(){
+ const ok=bodega.fecha===fecha,its=ok?bodega.items:[],pend=ok?bodega.pend:[];
+ if(!its.length){bodegaNote.style.display='none';return}
+ const n=its.reduce((a,b)=>a+b.cant,0);
+ bodegaNote.style.display='';
+ bodegaNote.innerHTML='<b>Bodega:</b> '+n+' unidad(es) ingresadas'+(bodega.abierta?' · caja de bodega aún abierta':'')+(pend.length?' · <span class="warntxt">'+pend.length+' producto(s) sin vincular</span>':'');
+}
+function openBodega(){
+ const d=day(),ign=db.bodegaIgnore||[];
+ bodegaHelp.innerHTML=bodega.fecha!==fecha?'Cargando…':!bodega.items.length?'No hay ingresos de bodega (cliente “asaditos”) en el cierre de caja de este día.':
+  'Ventas de bodega al cliente “asaditos” del cierre de caja del '+fmtLong(fecha)+'. Vinculá cada producto con uno de asaditos o creá uno nuevo; queda guardado para los próximos días.'+(d.closed?' <b>Día cerrado: no se modifica la producción.</b>':'');
+ const opts=b=>{const cur=db.products.find(p=>p.bid===b.bid);const v=cur?cur.id:ign.includes(b.bid)?'_ign':'';
+  return `<select data-bsel="${b.bid}" style="width:100%;background:var(--input);color:inherit;border:1px solid var(--line);border-radius:7px;padding:8px"><option value="">— Elegir —</option><option value="_new">➕ Crear producto nuevo</option><option value="_ign" ${v==='_ign'?'selected':''}>Ignorar</option>`+
+  db.products.filter(p=>p.active!==false||p.id===v).map(p=>`<option value="${p.id}" ${p.id===v?'selected':''}>${escapeHtml(p.name)}${p.bid&&p.bid!==b.bid?' (ya vinculado)':''}</option>`).join('')+'</select>'};
+ bodegaList.innerHTML=(bodega.fecha===fecha?bodega.items:[]).map(b=>`<div class="cost-row" style="grid-template-columns:1fr 210px"><div><b>${escapeHtml(b.nombre)}</b><div class="muted" style="font-size:.74rem">${b.cant} u. · costo ${money(b.costo)}</div><input data-bprice="${b.bid}" type="text" inputmode="numeric" placeholder="Precio de venta del nuevo" style="display:none;margin-top:6px;width:100%;background:var(--input);color:inherit;border:1px solid var(--line);border-radius:7px;padding:6px"></div>${opts(b)}</div>`).join('');
+ bodegaList.querySelectorAll('[data-bsel]').forEach(s=>{const pi=bodegaList.querySelector(`[data-bprice="${s.dataset.bsel}"]`);s.onchange=()=>{pi.style.display=s.value==='_new'?'':'none'}});
+ bodegaModal.classList.add('on');
+}
+function saveBodega(){
+ const d=day();let ign=(db.bodegaIgnore||[]).slice();
+ for(const s of bodegaList.querySelectorAll('[data-bsel]')){
+  const bid=s.dataset.bsel,b=bodega.items.find(x=>x.bid===bid),v=s.value;if(!v)continue;
+  const unlink=p=>{if(!p)return;delete p.bid;const it=d.items[p.id];if(it&&it.bod&&!d.closed){it.prod=Math.max(0,(+it.prod||0)-it.bod);it.bod=0}};
+  const cur=db.products.find(p=>p.bid===bid);
+  ign=ign.filter(x=>x!==bid);
+  if(v==='_ign'){unlink(cur);ign.push(bid);continue}
+  if(v==='_new'){
+   const price=+String(bodegaList.querySelector(`[data-bprice="${bid}"]`).value).replace(/\D/g,'')||0;
+   if(!confirm('¿Crear el producto nuevo “'+b.nombre+'”'+(price?' a '+money(price):' sin precio')+'?'))continue;
+   unlink(cur);db.products.push({id:uid(),name:b.nombre,price,cost:b.costo||0,active:true,bid});continue}
+  if(cur&&cur.id===v)continue;
+  const p=db.products.find(x=>x.id===v);if(!p)continue;
+  if(p.bid&&p.bid!==bid&&!confirm(p.name+' ya está vinculado a otro producto de bodega. ¿Cambiarlo a “'+b.nombre+'”?'))continue;
+  unlink(cur);unlink(p);p.bid=bid;if(p.active===false)p.active=true;
+ }
+ db.bodegaIgnore=ign;bodegaModal.classList.remove('on');save();applyBodega();render();
+}
+bodegaBtn.onclick=()=>{openBodega();if(bodega.fecha!==fecha)loadBodega().then(()=>bodegaModal.classList.contains('on')&&openBodega())};
+bodegaClose.onclick=()=>bodegaModal.classList.remove('on');bodegaSave.onclick=saveBodega;
+bodegaModal.onclick=e=>{if(e.target===bodegaModal)bodegaModal.classList.remove('on')};
+setInterval(()=>{if(!document.hidden&&!day().closed&&!bodegaModal.classList.contains('on'))loadBodega()},90000);
 // Historial: tickets (y conteo) de la caja para la fecha elegida
 function renderTickets(){
  const hora=t=>new Date(t).toLocaleTimeString('es-PY',{hour:'2-digit',minute:'2-digit'}),cc=caja.conteo;

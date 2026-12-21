@@ -89,12 +89,12 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}.prod-name{font
     <div class="table-wrap">
       <table>
         <thead><tr>
-          <th>Producto</th><th class="num">Precio</th><th class="num">Viene</th><th class="num">Producción</th><th class="num">Disponible</th><th class="num">Sobrante</th><th class="num">Averiados</th><th class="num">Vendido</th><th class="num" title="Unidades cobradas en la Caja de asaditos">Caja</th><th class="num">Total</th>
+          <th>Producto</th><th class="num">Precio</th><th class="num">Viene</th><th class="num">Producción</th><th class="num">Disponible</th><th class="num" title="Todo lo que quedó, con los averiados incluidos">Sobrante contado</th><th class="num" title="Contado − averiados: pasa al día siguiente">Sobrante bueno</th><th class="num">Averiados</th><th class="num">Vendido</th><th class="num" title="Unidades cobradas en la Caja de asaditos">Caja</th><th class="num">Total</th>
         </tr></thead>
         <tbody id="prodBody"></tbody>
       </table>
     </div>
-    <div class="note">Precio, Producción, Sobrante y Averiados se editan directamente. Enter baja al mismo campo del producto siguiente (Shift+Enter sube), igual que en Excel. El costo queda oculto y se modifica solo desde “Editar costos”.</div>
+    <div class="note">Precio, Producción, Sobrante y Averiados se editan directamente. Enter baja al mismo campo del producto siguiente (Shift+Enter sube), igual que en Excel. El sobrante se cuenta con los averiados incluidos; al día siguiente pasa solo el sobrante bueno. El costo queda oculto y se modifica solo desde “Editar costos”.</div>
     <div class="footer-actions"><button class="btn primary" id="closeBtn">Cerrar día</button><button class="btn" id="reopenBtn" style="display:none">Reabrir para corregir</button><button class="btn" id="exportBtn">Exportar respaldo</button><label class="btn" style="cursor:pointer">Importar respaldo<input id="importFile" type="file" accept="application/json" hidden></label></div>
   </section>
 
@@ -379,8 +379,12 @@ function dayHasData(d){
 }
 function fmtLong(f){return new Date(f+'T12:00:00').toLocaleDateString('es-PY',{weekday:'long',day:'numeric',month:'long',year:'numeric'})}
 function item(id,f=fecha){const d=day(f);if(!d.items[id])d.items[id]={prod:0,sob:null,av:0,pr:null,co:null};const it=d.items[id];if(it.pr===undefined)it.pr=null;if(it.co===undefined)it.co=null;return it}
-function prevCarry(id){const ks=Object.keys(db.days).filter(f=>f<fecha).sort().reverse();for(const f of ks){const d=db.days[f];if(!d.closed)continue;const it=d.items[id];if(!it) return 0;return Number(it.sob||0)}return 0}
-function calc(p){const it=item(p.id),viene=prevCarry(p.id),prod=+it.prod||0,disp=viene+prod,sob=it.sob===null?null:(+it.sob||0),av=+it.av||0;const invalid=sob!==null && sob+av>disp;const vend=(sob===null||invalid)?null:Math.max(0,disp-sob-av);const price=it.pr!=null?+it.pr:(+p.price||0),cost=it.co!=null?+it.co:(+p.cost||0);return {viene,prod,disp,sob,av,invalid,vend,price,cost,total:vend===null?null:vend*price,gan:vend===null?0:vend*(price-cost)}}
+// El sobrante se cuenta con los averiados adentro. Los días cerrados antes de este cambio (sin d.sobAv) guardaban solo el bueno y conservan esa regla.
+const sobSinAv=d=>!!d.closed&&!d.sobAv;
+const contado=(d,it)=>it.sob==null?null:(+it.sob||0)+(sobSinAv(d)?(+it.av||0):0);
+const sobBueno=(d,it)=>Math.max(0,(contado(d,it)||0)-(+it.av||0));
+function prevCarry(id){const ks=Object.keys(db.days).filter(f=>f<fecha).sort().reverse();for(const f of ks){const d=db.days[f];if(!d.closed)continue;const it=d.items[id];if(!it) return 0;return sobBueno(d,it)}return 0}
+function calc(p){const it=item(p.id),viene=prevCarry(p.id),prod=+it.prod||0,disp=viene+prod,sob=contado(day(),it),av=+it.av||0;const avMal=sob!==null&&av>sob,invalid=avMal||sob!==null&&sob>disp;const vend=(sob===null||invalid)?null:disp-sob;const price=it.pr!=null?+it.pr:(+p.price||0),cost=it.co!=null?+it.co:(+p.cost||0);return {viene,prod,disp,sob,av,avMal,bueno:sob===null||avMal?null:sob-av,invalid,vend,price,cost,total:vend===null?null:vend*price,gan:vend===null?0:vend*(price-cost)}}
 function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function render(){datePick.value=fecha;dateTxt.textContent=new Date(fecha+'T12:00:00').toLocaleDateString('es-PY',{weekday:'long',day:'numeric',month:'long',year:'numeric'});const d=day();
  prodCard.classList.toggle('locked',d.closed); closeBtn.style.display=d.closed?'none':'inline-block'; reopenBtn.style.display=d.closed?'inline-block':'none'; addProdBtn.disabled=d.closed;
@@ -391,6 +395,7 @@ function render(){datePick.value=fecha;dateTxt.textContent=new Date(fecha+'T12:0
  <td class="num"><input class="cell-input" type="text" inputmode="numeric" pattern="[0-9]*" value="${it.prod||''}" data-id="${p.id}" data-k="prod" data-nav="prod" ${d.closed?'disabled':''}></td>
  <td class="num">${c.disp}</td>
  <td class="num"><input class="cell-input" type="text" inputmode="numeric" pattern="[0-9]*" placeholder="contar" value="${it.sob===null?'':it.sob}" data-id="${p.id}" data-k="sob" data-nav="sob" ${d.closed?'disabled':''}></td>
+ <td class="num ${c.avMal?'badtxt':c.bueno===null?'muted':''}">${c.avMal?'Averiados &gt; sobrante':c.bueno===null?'—':c.bueno}</td>
  <td class="num"><input class="cell-input" type="text" inputmode="numeric" pattern="[0-9]*" value="${it.av||''}" data-id="${p.id}" data-k="av" data-nav="av" ${d.closed?'disabled':''}></td>
  <td class="num ${c.invalid?'badtxt':c.vend===null?'muted':'oktxt'}">${c.invalid?'ERROR':c.vend===null?'—':c.vend}</td>
  <td class="num" data-caja="${p.id}" data-vend="${c.vend===null?'':c.vend}"></td>
@@ -545,7 +550,7 @@ function renderTickets(){
 document.addEventListener('click',e=>{if(e.target.id==='verTickets'){renderTickets();ticketsModal.classList.add('on')}});
 ticketsClose.onclick=()=>ticketsModal.classList.remove('on');ticketsModal.onclick=e=>{if(e.target===ticketsModal)ticketsModal.classList.remove('on')};
 setInterval(()=>{if(fecha===todayISO()&&!document.hidden)loadCaja()},60000);
-function totals(){let vend=0,venta=0,gan=0,dispUnits=0,dispValue=0,invalid=false,pending=0;db.products.filter(p=>p.active!==false).forEach(p=>{const c=calc(p);dispUnits+=c.disp;dispValue+=c.disp*c.price;if(c.invalid)invalid=true;if(c.vend===null){if(c.disp>0)pending++;return}vend+=c.vend;venta+=c.total;gan+=c.gan});const gastos=day().cash.expenses.reduce((a,b)=>a+(+b.amount||0),0);return {vend,venta,gan,dispUnits,dispValue,gastos,invalid,pending}}
+function totals(){let vend=0,venta=0,gan=0,dispUnits=0,dispValue=0,invalid=false,avMal=false,pending=0;db.products.filter(p=>p.active!==false).forEach(p=>{const c=calc(p);dispUnits+=c.disp;dispValue+=c.disp*c.price;if(c.invalid)invalid=true;if(c.avMal)avMal=true;if(c.vend===null){if(c.disp>0||c.av>0)pending++;return}vend+=c.vend;venta+=c.total;gan+=c.gan});const gastos=day().cash.expenses.reduce((a,b)=>a+(+b.amount||0),0);return {vend,venta,gan,dispUnits,dispValue,gastos,invalid,avMal,pending}}
 function refreshCashDerived(){
  const d=day(),c=d.cash,t=totals();
  kDispUnits.textContent=t.dispUnits.toLocaleString('es-PY');kDispValue.textContent=money(t.dispValue);
@@ -679,13 +684,13 @@ function renderProductManager(){
 function readDay(f){return db.days[f]||null}
 function prevCarryFor(id,f){
  const ks=Object.keys(db.days||{}).filter(x=>x<f).sort().reverse();
- for(const k of ks){const d=db.days[k];if(!d||!d.closed)continue;const it=(d.items||{})[id];return it?Number(it.sob||0):0}return 0;
+ for(const k of ks){const d=db.days[k];if(!d||!d.closed)continue;const it=(d.items||{})[id];return it?sobBueno(d,it):0}return 0;
 }
 function histCalc(p,f){
  const d=readDay(f);if(!d)return null;const it=(d.items||{})[p.id];if(!it)return null;
- const viene=prevCarryFor(p.id,f),prod=+it.prod||0,disp=viene+prod,sob=it.sob===null||it.sob===undefined?null:(+it.sob||0),av=+it.av||0;
- if(sob===null||sob+av>disp)return {vend:null,total:0,gan:0,av};
- const vend=Math.max(0,disp-sob-av),price=it.pr!=null?+it.pr:(+p.price||0),cost=it.co!=null?+it.co:(+p.cost||0);
+ const viene=prevCarryFor(p.id,f),prod=+it.prod||0,disp=viene+prod,sob=contado(d,it),av=+it.av||0;
+ if(sob===null||sob>disp||av>sob)return {vend:null,total:0,gan:0,av};
+ const vend=disp-sob,price=it.pr!=null?+it.pr:(+p.price||0),cost=it.co!=null?+it.co:(+p.cost||0);
  return {vend,total:vend*price,gan:vend*(price-cost),av};
 }
 let dashPeriod='30', dashFromDate='', dashToDate='';
@@ -744,8 +749,8 @@ costClose.onclick=()=>{costModal.classList.remove('on');render()};
 costModal.onclick=e=>{if(e.target===costModal){costModal.classList.remove('on');render()}};
 addExpense.onclick=()=>{if(day().closed)return;day().cash.expenses.push({name:'',amount:0});save();renderCash()};
 addProdBtn.onclick=()=>{if(day().closed)return;const name=prompt('Nombre del producto');if(!name)return;const price=+prompt('Precio de venta')||0;db.products.push({id:uid(),name,price,cost:0,active:true});save();render()};
-closeBtn.onclick=()=>{const t=totals();if(t.invalid){alert('Hay filas con cantidades imposibles. Corregilas antes de cerrar.');return}if(t.pending){alert('Faltan '+t.pending+' producto(s) por contar. Cargá el sobrante, aunque sea 0.');return}if(confirm('¿Cerrar el día? Después quedará en solo lectura.')){const d=day();db.products.forEach(p=>{const it=d.items[p.id];if(it){it.pr=+p.price||0;it.co=+p.cost||0}});d.closed=true;save();render()}};
-reopenBtn.onclick=()=>{if(confirm('¿Reabrir este día para corregir?')){day().closed=false;save();render()}};
+closeBtn.onclick=()=>{const t=totals();if(t.avMal){alert('Hay productos con más averiados que sobrante contado. Los averiados van incluidos en el sobrante: corregilos antes de cerrar.');return}if(t.invalid){alert('Hay filas con cantidades imposibles. Corregilas antes de cerrar.');return}if(t.pending){alert('Faltan '+t.pending+' producto(s) por contar. Cargá el sobrante, aunque sea 0.');return}if(confirm('¿Cerrar el día? Después quedará en solo lectura.')){const d=day();db.products.forEach(p=>{const it=d.items[p.id];if(it){it.pr=+p.price||0;it.co=+p.cost||0}});d.sobAv=true;d.closed=true;save();render()}};
+reopenBtn.onclick=()=>{if(confirm('¿Reabrir este día para corregir?')){const d=day();if(sobSinAv(d))Object.values(d.items).forEach(it=>{it.sob=contado(d,it)});d.closed=false;save();render()}};
 todayBtn.onclick=()=>{fecha=todayISO();render()};
 datePick.onchange=()=>{if(datePick.value){fecha=datePick.value;render()}};
 moveDateBtn.onclick=()=>{

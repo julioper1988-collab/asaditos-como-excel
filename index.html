@@ -344,7 +344,7 @@ async function loadCloud(){
   saveLocal(); setBase(base||db,cloudVersion);
   lockLegacyClosedSnapshots();cloudLoaded=true;accountBtn.textContent='Salir';authScreen.classList.remove('on');
   if(saveState.textContent!=='Datos locales migrados ✓')setSyncState('Supabase ✓','sync-ok');
-  render();
+  ordenarProductos();saveLocal();render();
   if(JSON.stringify(db)!==JSON.stringify(baseDb))flushCloudSave();
 }
 async function initCloud(){
@@ -531,7 +531,7 @@ function saveBodega(){
   if(p.bid&&p.bid!==bid&&!confirm(p.name+' ya está vinculado a otro producto de bodega. ¿Cambiarlo a “'+b.nombre+'”?'))continue;
   unlink(cur);unlink(p);p.bid=bid;if(p.active===false)p.active=true;
  }
- db.bodegaIgnore=ign;bodegaModal.classList.remove('on');save();applyBodega();render();
+ db.bodegaIgnore=ign;ordenarProductos();bodegaModal.classList.remove('on');save();applyBodega();render();
 }
 bodegaBtn.onclick=()=>{openBodega();if(bodega.fecha!==fecha)loadBodega().then(()=>bodegaModal.classList.contains('on')&&openBodega())};
 bodegaClose.onclick=()=>bodegaModal.classList.remove('on');bodegaSave.onclick=saveBodega;
@@ -693,6 +693,17 @@ function histCalc(p,f){
  const vend=disp-sob,price=it.pr!=null?+it.pr:(+p.price||0),cost=it.co!=null?+it.co:(+p.cost||0);
  return {vend,total:vend*price,gan:vend*(price-cost),av};
 }
+// Orden de productos: comidas primero, después bebidas; en cada grupo, por unidades vendidas en los últimos 30 días.
+// Se guarda en db.products, así la Caja de asaditos muestra el mismo orden.
+const COMIDA_RE=/asadit|chori|parriller|alita|butifarr|morcill|coraz|besito|pollo|carne|cerdo|mandioca|empanad|hamburgues|lomit|sandwich/i;
+const BEBIDA_RE=/\d|coca|sprite|fanta|agua|jugo|gaseosa|cervez|pilsen|brahma|skol|ouro|miller|m[uú]nich|\bbud|heineken|corona|lata|vino|fernet/i;
+const esBebida=p=>!COMIDA_RE.test(p.name)&&(!!p.bid||BEBIDA_RE.test(p.name));
+function ordenarProductos(){
+ const from=new Date(todayISO()+'T12:00:00');from.setDate(from.getDate()-29);const fs=from.toISOString().slice(0,10),u={};
+ const dias=Object.keys(db.days||{}).filter(f=>f>=fs&&f<=todayISO());
+ db.products.forEach(p=>u[p.id]=dias.reduce((a,f)=>a+(histCalc(p,f)?.vend||0),0));
+ db.products=[...db.products].sort((a,b)=>esBebida(a)-esBebida(b)||u[b.id]-u[a.id]);
+}
 let dashPeriod='30', dashFromDate='', dashToDate='';
 const dashFromInput=document.getElementById('dashFrom'), dashToInput=document.getElementById('dashTo');
 function dashDates(){
@@ -748,8 +759,8 @@ costBtn.onclick=()=>{renderCosts();costModal.classList.add('on');setTimeout(()=>
 costClose.onclick=()=>{costModal.classList.remove('on');render()};
 costModal.onclick=e=>{if(e.target===costModal){costModal.classList.remove('on');render()}};
 addExpense.onclick=()=>{if(day().closed)return;day().cash.expenses.push({name:'',amount:0});save();renderCash()};
-addProdBtn.onclick=()=>{if(day().closed)return;const name=prompt('Nombre del producto');if(!name)return;const price=+prompt('Precio de venta')||0;db.products.push({id:uid(),name,price,cost:0,active:true});save();render()};
-closeBtn.onclick=()=>{const t=totals();if(t.avMal){alert('Hay productos con más averiados que sobrante contado. Los averiados van incluidos en el sobrante: corregilos antes de cerrar.');return}if(t.invalid){alert('Hay filas con cantidades imposibles. Corregilas antes de cerrar.');return}if(t.pending){alert('Faltan '+t.pending+' producto(s) por contar. Cargá el sobrante, aunque sea 0.');return}if(confirm('¿Cerrar el día? Después quedará en solo lectura.')){const d=day();db.products.forEach(p=>{const it=d.items[p.id];if(it){it.pr=+p.price||0;it.co=+p.cost||0}});d.sobAv=true;d.closed=true;save();render()}};
+addProdBtn.onclick=()=>{if(day().closed)return;const name=prompt('Nombre del producto');if(!name)return;const price=+prompt('Precio de venta')||0;db.products.push({id:uid(),name,price,cost:0,active:true});ordenarProductos();save();render()};
+closeBtn.onclick=()=>{const t=totals();if(t.avMal){alert('Hay productos con más averiados que sobrante contado. Los averiados van incluidos en el sobrante: corregilos antes de cerrar.');return}if(t.invalid){alert('Hay filas con cantidades imposibles. Corregilas antes de cerrar.');return}if(t.pending){alert('Faltan '+t.pending+' producto(s) por contar. Cargá el sobrante, aunque sea 0.');return}if(confirm('¿Cerrar el día? Después quedará en solo lectura.')){const d=day();db.products.forEach(p=>{const it=d.items[p.id];if(it){it.pr=+p.price||0;it.co=+p.cost||0}});d.sobAv=true;d.closed=true;ordenarProductos();save();render()}};
 reopenBtn.onclick=()=>{if(confirm('¿Reabrir este día para corregir?')){const d=day();if(sobSinAv(d))Object.values(d.items).forEach(it=>{it.sob=contado(d,it)});d.closed=false;save();render()}};
 todayBtn.onclick=()=>{fecha=todayISO();render()};
 datePick.onchange=()=>{if(datePick.value){fecha=datePick.value;render()}};
